@@ -1,0 +1,371 @@
+#include <Wire.h>
+#include <LiquidCrystal_I2C.h>
+
+LiquidCrystal_I2C lcd(0x27, 16, 2);
+
+#define CURRENT_PIN     A0
+#define WATER_PIN       A1
+#define VOLTAGE_PIN     A2
+#define FLAME_PIN       A3
+#define VIBRATION_PIN   3
+#define RELAY_PIN       7
+#define BUZZER_PIN      8
+
+// =================================================
+// ALL PROTECTION THRESHOLDS
+// =================================================
+
+const float MAX_CURRENT = 0.90;      // Ampere
+const float MAX_VOLTAGE = 300.0;     // Volt
+const int WATER_LIMIT = 700;         // ADC value
+const int FLAME_LIMIT = 500;         // ADC value
+const int VIBRATION_TRIP = HIGH;
+
+// =================================================
+// SENSOR CALIBRATION
+// =================================================
+
+const float ACS_SENSITIVITY = 0.100;
+const float ACS_ZERO_VOLTAGE = 2.50;
+const float ZMPT_SCALE = 100.0;
+
+// =================================================
+// RELAY
+// =================================================
+
+#define RELAY_ON  LOW
+#define RELAY_OFF HIGH
+
+// =================================================
+// BUZZER SETTINGS
+// =================================================
+
+unsigned long buzzerStartTime = 0;
+unsigned long lastBeepTime = 0;
+
+bool buzzerActive = false;
+bool beepState = false;
+
+const unsigned long BUZZER_DURATION = 3000;  // 3 seconds
+const unsigned long BEEP_INTERVAL = 250;     // 250 ms ON/OFF
+
+
+// =================================================
+// SETUP
+// =================================================
+
+void setup() {
+
+  Serial.begin(9600);
+
+  pinMode(CURRENT_PIN, INPUT);
+  pinMode(WATER_PIN, INPUT);
+  pinMode(VOLTAGE_PIN, INPUT);
+  pinMode(FLAME_PIN, INPUT);
+  pinMode(VIBRATION_PIN, INPUT);
+
+  pinMode(RELAY_PIN, OUTPUT);
+
+  digitalWrite(RELAY_PIN, RELAY_ON);
+
+  pinMode(BUZZER_PIN, OUTPUT);
+
+  digitalWrite(BUZZER_PIN, LOW);
+
+  Wire.begin();
+
+  lcd.init();
+  lcd.backlight();
+  lcd.clear();
+
+  lcd.setCursor(0, 0);
+  lcd.print("LOAD PROTECTION");
+
+  lcd.setCursor(0, 1);
+  lcd.print("SYSTEM STARTING");
+
+  delay(2000);
+
+  lcd.clear();
+
+  Serial.println();
+  Serial.println("=================================");
+  Serial.println("    LOAD PROTECTION SYSTEM");
+  Serial.println("=================================");
+  Serial.println("System Started");
+  Serial.println();
+
+}
+
+
+// =================================================
+// MAIN LOOP
+// =================================================
+
+void loop() {
+
+  // =================================================
+  // CURRENT
+  // =================================================
+
+  int currentADC = analogRead(CURRENT_PIN);
+
+  float currentVoltage =
+      currentADC * 5.0 / 1023.0;
+
+  float current =
+      (currentVoltage - ACS_ZERO_VOLTAGE)
+      / ACS_SENSITIVITY;
+
+  current = abs(current);
+
+  if (current < 0.05)
+    current = 0.0;
+
+
+  // =================================================
+  // WATER
+  // =================================================
+
+  int waterValue = analogRead(WATER_PIN);
+
+
+  // =================================================
+  // VOLTAGE
+  // =================================================
+
+  int voltageADC = analogRead(VOLTAGE_PIN);
+
+  float voltageSensor =
+      voltageADC * 5.0 / 1023.0;
+
+  float voltage =
+      voltageSensor * ZMPT_SCALE;
+
+
+  // =================================================
+  // FLAME
+  // =================================================
+
+  int flameValue = analogRead(FLAME_PIN);
+
+
+  // =================================================
+  // VIBRATION
+  // =================================================
+
+  int vibrationValue = digitalRead(VIBRATION_PIN);
+
+
+  // =================================================
+  // FAULT CHECK
+  // =================================================
+
+  bool fault = false;
+
+  if (current > MAX_CURRENT)
+    fault = true;
+
+  if (voltage > MAX_VOLTAGE)
+    fault = true;
+
+  if (waterValue > WATER_LIMIT)
+    fault = true;
+
+  if (flameValue < FLAME_LIMIT)
+    fault = true;
+
+  if (vibrationValue == VIBRATION_TRIP)
+    fault = true;
+
+
+  // =================================================
+  // RELAY
+  // =================================================
+
+  if (fault)
+    digitalWrite(RELAY_PIN, RELAY_OFF);
+  else
+    digitalWrite(RELAY_PIN, RELAY_ON);
+
+
+  // =================================================
+  // BUZZER
+  // BEEP ON/OFF FOR 3 SECONDS
+  // =================================================
+
+  if (fault) {
+
+    // Start buzzer cycle when fault is first detected
+    if (!buzzerActive) {
+
+      buzzerActive = true;
+
+      buzzerStartTime = millis();
+
+      lastBeepTime = millis();
+
+      beepState = true;
+
+      digitalWrite(BUZZER_PIN, HIGH);
+    }
+
+    // Beep ON/OFF every 250 ms
+    if (millis() - lastBeepTime >= BEEP_INTERVAL) {
+
+      lastBeepTime = millis();
+
+      beepState = !beepState;
+
+      digitalWrite(
+        BUZZER_PIN,
+        beepState ? HIGH : LOW
+      );
+    }
+
+    // Stop buzzer after 3 seconds
+    if (millis() - buzzerStartTime >= BUZZER_DURATION) {
+
+      digitalWrite(BUZZER_PIN, LOW);
+
+      buzzerActive = false;
+
+      beepState = false;
+    }
+  }
+
+  else {
+
+    // No fault
+    digitalWrite(BUZZER_PIN, LOW);
+
+    buzzerActive = false;
+
+    beepState = false;
+  }
+
+
+  // =================================================
+  // SERIAL MONITOR
+  // =================================================
+
+  Serial.print("I:");
+  Serial.print(current, 2);
+
+  Serial.print("A | V:");
+  Serial.print(voltage, 1);
+
+  Serial.print("V | W:");
+  Serial.print(waterValue);
+
+  Serial.print(" | F:");
+  Serial.print(flameValue);
+
+  Serial.print(" | Vib:");
+
+  if (vibrationValue == HIGH)
+    Serial.print("ALERT");
+  else
+    Serial.print("OK");
+
+  Serial.print(" | ");
+
+  if (fault)
+    Serial.println("FAULT");
+  else
+    Serial.println("NORMAL");
+
+
+  // =================================================
+  // LCD PAGE 1
+  // =================================================
+
+  lcd.clear();
+
+  lcd.setCursor(0, 0);
+
+  lcd.print("V:");
+  lcd.print(voltage, 0);
+
+  lcd.print(" I:");
+  lcd.print(current, 1);
+
+  lcd.setCursor(0, 1);
+
+  if (fault)
+    lcd.print("LOAD: OFF");
+  else
+    lcd.print("LOAD: ON");
+
+  delay(2000);
+
+
+  // =================================================
+  // LCD PAGE 2
+  // =================================================
+
+  lcd.clear();
+
+  lcd.setCursor(0, 0);
+
+  if (current > MAX_CURRENT)
+    lcd.print("OVERCURRENT!");
+
+  else if (voltage > MAX_VOLTAGE)
+    lcd.print("OVERVOLTAGE!");
+
+  else if (flameValue < FLAME_LIMIT)
+    lcd.print("FLAME: ALERT");
+
+  else
+    lcd.print("FLAME: OK");
+
+
+  lcd.setCursor(0, 1);
+
+  if (current > MAX_CURRENT)
+    lcd.print("I LIMIT: 0.9A");
+
+  else if (voltage > MAX_VOLTAGE)
+    lcd.print("V LIMIT: 300V");
+
+  else if (vibrationValue == HIGH)
+    lcd.print("VIB: ALERT");
+
+  else
+    lcd.print("VIB: OK");
+
+  delay(2000);
+
+
+  // =================================================
+  // LCD PAGE 3
+  // =================================================
+
+  lcd.clear();
+
+  lcd.setCursor(0, 0);
+
+  if (waterValue > WATER_LIMIT)
+    lcd.print("WATER: HIGH");
+
+  else
+    lcd.print("WATER: NORMAL");
+
+
+  lcd.setCursor(0, 1);
+
+  if (current > MAX_CURRENT)
+    lcd.print("!! OVER CURRENT");
+
+  else if (voltage > MAX_VOLTAGE)
+    lcd.print("!! OVER VOLTAGE");
+
+  else if (fault)
+    lcd.print("!! PROTECTION !!");
+
+  else
+    lcd.print("SYSTEM NORMAL");
+
+  delay(5000);
+}
